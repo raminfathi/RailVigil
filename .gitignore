@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Go
+go-vital-engine/bin/
+*.exe
+
+# Frontend
+web-cab-dmi/node_modules/
+web-cab-dmi/dist/
+
+# Privacy & Personal Media (NEVER commit personal videos/snapshots)
+sample_data/*.mp4
+sample_data/*.avi
+sample_data/*.mkv
+sample_data/*.mov
+sample_data/private/
+captures/
+jru_snapshots/
+*.jpg
+*.jpeg
+*.png
+!docs/**/*.png
+!docs/**/*.jpg
+
+# Runtime Models, Profiles & Databases
+py-perception-worker/models/*.task
+py-perception-worker/models/*.onnx
+py-perception-worker/profiles/*.json
+*.db
+*.sqlite
+*.sqlite3
+*.jsonl
+.env
