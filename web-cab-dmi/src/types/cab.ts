@@ -39,8 +39,13 @@ export interface PipelineLatency {
 export interface PerceptionInput {
   timestamp_ms: number;
   seq: number;
+  driver_id: string;
+  perception_engine: string;
   face_detected: boolean;
   calibrated: boolean;
+  calibration_stage: string;
+  calibration_progress: number;
+  calibration_message: string;
   raw_ear: number;
   pose_compensated_ear: number;
   near_normalized: number;
@@ -96,6 +101,12 @@ export interface BrakingPhysicsState {
   projected_15s_blind_m: number;
   stopping_distance_m: number;
   estimated_stop_time_sec: number;
+  auto_journey_active: boolean;
+  journey_phase: string;
+  current_station: string;
+  next_station: string;
+  distance_to_next_km: number;
+  speed_limit_kmh: number;
 }
 
 export interface CabStateBroadcast {
@@ -137,4 +148,14 @@ export interface ChainVerifyResult {
   valid: boolean;
   total_records: number;
   first_broken_id: number;
+}
+
+export interface DriverProfileRecord {
+  driver_id: string;
+  ear_open: number;
+  ear_closed: number;
+  neutral_pitch_deg: number;
+  neutral_yaw_deg: number;
+  neutral_roll_deg: number;
+  updated_at_ms: number;
 }

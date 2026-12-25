@@ -65,10 +65,14 @@ func (d *Dispatcher) DispatchAsync(ev protocol.JruEventRecord) {
 			}
 		}
 		if d.tgToken != "" && d.tgChatID != "" {
+			shortHash := ev.RecordHash
+			if len(shortHash) > 12 {
+				shortHash = shortHash[:12]
+			}
 			msg := fmt.Sprintf(
 				"RailVigil OCC Alert: %s\nTrain: %s (%.1f km/h)\nFatigue: %.1f | Blind: %.1fm | StopDist: %.0fm\nHash: %s",
 				ev.EventType, ev.TrainProfile, ev.SpeedKmh, ev.FatigueIndex,
-				ev.BlindTravelM, ev.StoppingDistM, ev.RecordHash[:12],
+				ev.BlindTravelM, ev.StoppingDistM, shortHash,
 			)
 			payload, _ := json.Marshal(map[string]string{
 				"chat_id": d.tgChatID,

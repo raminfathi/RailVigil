@@ -103,8 +103,13 @@ class LandmarkOverlay(BaseModel):
 class BiometricFrame(BaseModel):
     timestamp_ms: int
     seq: int
+    driver_id: str = "default_driver"
+    perception_engine: str = "mediapipe-cpu"
     face_detected: bool
     calibrated: bool
+    calibration_stage: str = "IDLE"
+    calibration_progress: float = 0.0
+    calibration_message: str = ""
     raw_ear: float = 0.0
     pose_compensated_ear: float = 0.0
     near_normalized: float = 1.0  # 0.0 = closed, 1.0 = open

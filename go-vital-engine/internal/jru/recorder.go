@@ -188,7 +188,7 @@ func (r *Recorder) ListEvents(limit int) ([]protocol.JruEventRecord, error) {
 	}
 	defer rows.Close()
 
-	var out []protocol.JruEventRecord
+	out := make([]protocol.JruEventRecord, 0)
 	for rows.Next() {
 		var ev protocol.JruEventRecord
 		var traceStr string
@@ -316,7 +316,7 @@ func (r *Recorder) ListDriverProfiles() ([]protocol.DriverProfileRecord, error) 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []protocol.DriverProfileRecord
+	out := make([]protocol.DriverProfileRecord, 0)
 	for rows.Next() {
 		var p protocol.DriverProfileRecord
 		if err := rows.Scan(

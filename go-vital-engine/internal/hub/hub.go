@@ -28,6 +28,8 @@ type Hub struct {
 	jruRec           *jru.Recorder
 	dispatcher       *dispatcher.Dispatcher
 	latestPerc       *protocol.PerceptionInput
+	latestSifa       protocol.SifaStatus
+	latestPhysics    protocol.BrakingPhysicsState
 	lastSnapshotB64  string
 	lastBroadcastSeq int64
 	telSeen          bool
@@ -149,6 +151,9 @@ func (h *Hub) tick(now time.Time) {
 			h.dispatcher.DispatchAsync(saved)
 		}
 	}
+
+	h.latestSifa = sifaRes.Status
+	h.latestPhysics = physState
 
 	broadcast := protocol.CabStateBroadcast{
 		ServerTimestampMs: now.UnixMilli(),
@@ -284,7 +289,11 @@ func (h *Hub) processCabCommand(cmd protocol.CabCommand, raw []byte) {
 		if p, ok := cmd.Payload["profile"].(string); ok {
 			h.physSim.SetProfile(p)
 		}
-	case "SET_STRESS", "START_CALIBRATION", "SET_VIEW_MODE":
+	case "SET_AUTO_JOURNEY":
+		if enabled, ok := cmd.Payload["enabled"].(bool); ok {
+			h.physSim.SetAutoJourney(enabled)
+		}
+	case "SET_STRESS", "START_CALIBRATION", "SET_VIEW_MODE", "SET_DRIVER_ID":
 		for w := range h.pyWorkers {
 			select {
 			case w.Send <- raw:

@@ -19,7 +19,7 @@ class PerceptionIPCClient:
     def __init__(self, ws_url: str, api_base_url: str = "http://localhost:8080") -> None:
         self.ws_url = ws_url
         self.api_base_url = api_base_url.rstrip("/")
-        self._send_q: "queue.Queue[str]" = queue.Queue(maxsize=1)
+        self._send_q: "queue.Queue[str]" = queue.Queue(maxsize=2)
         self.cmd_queue: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         self._stop_evt = threading.Event()
         self._connected = threading.Event()
@@ -30,16 +30,45 @@ class PerceptionIPCClient:
     def connected(self) -> bool:
         return self._connected.is_set()
 
-    def publish_json(self, json_str: str) -> None:
+    def publish_json(self, json_str: str, priority: bool = False) -> None:
         """Drop oldest unsent packet if socket lags so CPU inference stays at 30+ FPS."""
-        try:
-            self._send_q.get_nowait()
-        except queue.Empty:
-            pass
+        if self._send_q.full():
+            if not priority:
+                return
+            try:
+                self._send_q.get_nowait()
+            except queue.Empty:
+                pass
         try:
             self._send_q.put_nowait(json_str)
         except queue.Full:
             pass
+
+    def fetch_driver_profile(self, driver_id: str) -> Optional[CalibrationProfile]:
+        try:
+            req = urllib.request.Request(
+                f"{self.api_base_url}/api/profiles",
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                items = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(items, list):
+                return None
+            for item in items:
+                if item.get("driver_id") == driver_id:
+                    return CalibrationProfile(
+                        driver_id=driver_id,
+                        calibrated=True,
+                        ear_open=float(item.get("ear_open", 0.30)),
+                        ear_closed=float(item.get("ear_closed", 0.14)),
+                        neutral_pitch_deg=float(item.get("neutral_pitch_deg", 0.0)),
+                        neutral_yaw_deg=float(item.get("neutral_yaw_deg", 0.0)),
+                        neutral_roll_deg=float(item.get("neutral_roll_deg", 0.0)),
+                        created_at_unix=float(item.get("updated_at_ms", 0)) / 1000.0,
+                    )
+        except Exception:
+            pass
+        return None
 
     def sync_driver_profile_async(self, prof: CalibrationProfile) -> None:
         def _post() -> None:
@@ -73,10 +102,10 @@ class PerceptionIPCClient:
             ws: Optional[websocket.WebSocket] = None
             try:
                 ws = websocket.create_connection(
-                self.ws_url,
-                timeout=3.0,
-                http_no_proxy=["localhost", "127.0.0.1"],
-                 )
+                    self.ws_url,
+                    timeout=3.0,
+                    http_no_proxy=["localhost", "127.0.0.1", "go-vital-engine"],
+                )
                 ws.settimeout(0.5)
                 self._connected.set()
                 print(f"[IPC] Connected to Go Vital Engine: {self.ws_url}")
@@ -88,15 +117,18 @@ class PerceptionIPCClient:
                     except queue.Empty:
                         pass
 
-                    if ws.sock is not None:
-                        readable, _, _ = select.select([ws.sock], [], [], 0.01)
-                        if readable:
-                            try:
-                                rx = ws.recv()
-                                if rx:
-                                    self.cmd_queue.put(json.loads(rx))
-                            except (websocket.WebSocketTimeoutException, TimeoutError):
-                                pass
+                    while ws.sock is not None:
+                        readable, _, _ = select.select([ws.sock], [], [], 0.005)
+                        if not readable:
+                            break
+                        try:
+                            rx = ws.recv()
+                            if rx:
+                                self.cmd_queue.put(json.loads(rx))
+                            else:
+                                break
+                        except (websocket.WebSocketTimeoutException, TimeoutError):
+                            break
             except Exception as exc:
                 self._connected.clear()
                 now = time.monotonic()

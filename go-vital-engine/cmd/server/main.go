@@ -50,7 +50,13 @@ func main() {
 			"status":     "ok",
 			"engine":     "go-vital-sifa",
 			"jru_events": jruRec.Count(),
+			"metrics":    "/metrics",
 		})
+	})
+
+	app.Get("/metrics", func(c *fiber.Ctx) error {
+		c.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		return c.SendString(wsHub.RenderPrometheusMetrics())
 	})
 
 	app.Get("/api/jru/events", func(c *fiber.Ctx) error {

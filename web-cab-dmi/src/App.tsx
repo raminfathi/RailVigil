@@ -1,16 +1,31 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Cpu, Database, Eye, Shield, SlidersHorizontal } from "lucide-react";
+import {
+  Activity,
+  CheckCircle2,
+  Cpu,
+  Database,
+  Eye,
+  Shield,
+  SlidersHorizontal,
+  UserCheck,
+} from "lucide-react";
 import { BrakingPhysicsHud } from "./components/BrakingPhysicsHud";
 import { FatigueXaiPanel } from "./components/FatigueXaiPanel";
+import { GazeZoneRadar } from "./components/GazeZoneRadar";
 import { JruBlackBoxModal } from "./components/JruBlackBoxModal";
+import { LatencyBreakdownBar } from "./components/LatencyBreakdownBar";
 import { SifaPedalConsole } from "./components/SifaPedalConsole";
 import { StressLabPanel, StressState } from "./components/StressLabPanel";
 import { TelemetryWaveforms } from "./components/TelemetryWaveforms";
-import { CabStateBroadcast, TraceSample } from "./types/cab";
+import { CabStateBroadcast, DriverProfileRecord, TraceSample } from "./types/cab";
 import { sifaAudio } from "./utils/sifaAudio";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8080";
-const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8080/ws/cab";
+const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+const WS_URL =
+  import.meta.env.VITE_WS_URL ||
+  `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/cab`;
+
+const PRESET_DRIVERS = ["default_driver", "driver_01", "driver_02"];
 
 const INITIAL_CAB: CabStateBroadcast = {
   server_timestamp_ms: 0,
@@ -40,6 +55,12 @@ const INITIAL_CAB: CabStateBroadcast = {
     projected_15s_blind_m: 0,
     stopping_distance_m: 0,
     estimated_stop_time_sec: 0,
+    auto_journey_active: false,
+    journey_phase: "MANUAL_CONTROL",
+    current_station: "Central Terminal",
+    next_station: "River Bridge",
+    distance_to_next_km: 1.8,
+    speed_limit_kmh: 160,
   },
 };
 
@@ -51,6 +72,8 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [jruOpen, setJruOpen] = useState(false);
   const [viewMode, setViewMode] = useState<"AR_OVERLAY" | "CLAHE_SPLIT" | "PRIVACY_WIREFRAME">("PRIVACY_WIREFRAME");
+  const [profiles, setProfiles] = useState<DriverProfileRecord[]>([]);
+  const [selectedDriver, setSelectedDriver] = useState<string>("default_driver");
   const [stress, setStress] = useState<StressState>({
     tunnel_blackout: false,
     bridge_strobe: false,
@@ -62,6 +85,7 @@ export default function App() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const modeRef = useRef(cab.sifa.mode);
+  const prevCalStageRef = useRef<string>("IDLE");
   modeRef.current = cab.sifa.mode;
 
   const sendCmd = useCallback((type: string, payload?: Record<string, unknown>) => {
@@ -70,6 +94,22 @@ export default function App() {
       ws.send(JSON.stringify({ type, payload }));
     }
   }, []);
+
+  const fetchProfiles = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/profiles`);
+      const data = (await res.json()) as DriverProfileRecord[];
+      if (Array.isArray(data)) {
+        setProfiles(data);
+      }
+    } catch {
+      // ignore offline fetch
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchProfiles();
+  }, [fetchProfiles]);
 
   useEffect(() => {
     let alive = true;
@@ -80,7 +120,10 @@ export default function App() {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (alive) setWsConnected(true);
+        if (alive) {
+          setWsConnected(true);
+          void fetchProfiles();
+        }
       };
       ws.onclose = () => {
         if (alive) {
@@ -95,6 +138,15 @@ export default function App() {
           if (data.perception?.frame_jpeg_b64) {
             setPreviewUrl(`data:image/jpeg;base64,${data.perception.frame_jpeg_b64}`);
           }
+          if (data.perception?.driver_id) {
+            setSelectedDriver(data.perception.driver_id);
+          }
+          const stage = data.perception?.calibration_stage ?? "IDLE";
+          if (prevCalStageRef.current !== "COMPLETE" && stage === "COMPLETE") {
+            window.setTimeout(() => void fetchProfiles(), 400);
+          }
+          prevCalStageRef.current = stage;
+
           sifaAudio.updateState(data.sifa.acoustic_horn, data.sifa.emergency_brake);
 
           setHistory((prev) => {
@@ -122,14 +174,27 @@ export default function App() {
       wsRef.current?.close();
       sifaAudio.stop();
     };
-  }, []);
+  }, [fetchProfiles]);
 
-  // Spacebar Sifa pedal listener
+  // Spacebar Sifa pedal listener (focus-trap safe: blurs buttons/selects/sliders automatically)
   useEffect(() => {
+    const isTextEntry = (el: HTMLElement | null): boolean => {
+      if (!el) return false;
+      if (el.tagName === "TEXTAREA") return true;
+      if (el.tagName === "INPUT") {
+        const t = (el as HTMLInputElement).type;
+        return t === "text" || t === "search" || t === "email" || t === "password";
+      }
+      return false;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== "Space" || e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const target = e.target as HTMLElement | null;
+      if (isTextEntry(target)) return;
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
       e.preventDefault();
       sifaAudio.unlock();
       if (modeRef.current === "HOLD_AND_RELEASE") {
@@ -140,8 +205,7 @@ export default function App() {
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code !== "Space") return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isTextEntry(e.target as HTMLElement | null)) return;
       e.preventDefault();
       if (modeRef.current === "HOLD_AND_RELEASE") {
         sendCmd("PEDAL_UP");
@@ -166,7 +230,20 @@ export default function App() {
     sendCmd("SET_VIEW_MODE", { mode });
   };
 
+  const handleSelectDriver = (driverId: string) => {
+    setSelectedDriver(driverId);
+    sendCmd("SET_DRIVER_ID", { driver_id: driverId });
+  };
+
   const perc = cab.perception;
+  const calStage = perc?.calibration_stage ?? "IDLE";
+  const calActive = calStage === "LOOK_STRAIGHT_OPEN" || calStage === "CLOSE_EYES_BASELINE";
+  const calPct = Math.round((perc?.calibration_progress ?? 0) * 100);
+
+  // Merge preset driver IDs with persisted SQLite calibrated profiles
+  const profileMap = new Map<string, DriverProfileRecord>();
+  profiles.forEach((p) => profileMap.set(p.driver_id, p));
+  const driverIds = Array.from(new Set([selectedDriver, ...PRESET_DRIVERS, ...profiles.map((p) => p.driver_id)]));
 
   return (
     <div className="min-h-screen bg-etcs-bg text-slate-100 p-4 lg:p-5">
@@ -187,9 +264,13 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono ${
-            wsConnected ? "border-emerald-600/60 bg-emerald-950/60 text-emerald-300" : "border-red-600 bg-red-950 text-red-300"
-          }`}>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono ${
+              wsConnected
+                ? "border-emerald-600/60 bg-emerald-950/60 text-emerald-300"
+                : "border-red-600 bg-red-950 text-red-300"
+            }`}
+          >
             <Activity className="h-3.5 w-3.5" />
             Go Vital: {wsConnected ? "ONLINE" : "OFFLINE"}
           </span>
@@ -199,15 +280,49 @@ export default function App() {
             {perc ? `${perc.latency.fps.toFixed(1)} FPS (${perc.latency.inference_ms.toFixed(1)}ms)` : "Waiting AI"}
           </span>
 
+          {/* Driver Profile Selector */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1">
+            <UserCheck className={`h-3.5 w-3.5 ${perc?.calibrated ? "text-emerald-400" : "text-slate-400"}`} />
+            <select
+              aria-label="Driver Profile"
+              value={selectedDriver}
+              onChange={(e) => {
+                handleSelectDriver(e.target.value);
+                e.currentTarget.blur();
+              }}
+              className="bg-transparent font-mono text-xs text-slate-200 focus:outline-none"
+            >
+              {driverIds.map((id) => {
+                const prof = profileMap.get(id);
+                return (
+                  <option key={id} value={id} className="bg-slate-900 text-slate-200">
+                    {id} {prof ? `✓ (${prof.ear_open.toFixed(2)}/${prof.ear_closed.toFixed(2)})` : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
           <button
-            onClick={() => sendCmd("START_CALIBRATION")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/60 bg-cyan-950/50 px-3 py-1 font-semibold text-cyan-200 hover:bg-cyan-900/60"
+            onClick={(e) => {
+              sendCmd("START_CALIBRATION", { driver_id: selectedDriver });
+              e.currentTarget.blur();
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-semibold transition ${
+              calActive
+                ? "border-amber-400 bg-amber-950/70 text-amber-200 animate-pulse"
+                : "border-cyan-500/60 bg-cyan-950/50 text-cyan-200 hover:bg-cyan-900/60"
+            }`}
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" /> Calibrate (8s)
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            {calActive ? `Calibrating ${calPct}%` : "Calibrate (8s)"}
           </button>
 
           <button
-            onClick={() => setJruOpen(true)}
+            onClick={(e) => {
+              setJruOpen(true);
+              e.currentTarget.blur();
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 font-semibold text-slate-200 hover:border-amber-400"
           >
             <Database className="h-3.5 w-3.5 text-amber-400" /> JRU ({cab.jru_event_count})
@@ -215,12 +330,12 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main 3-Column Industrial Cab Layout */}
+      {/* Main 2-Column Industrial Cab Layout */}
       <main className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left: Cab Vision + Sifa Console */}
+        {/* Left: Cab Vision, Gaze Radar, Latency Profiling & Sifa Console */}
         <section className="lg:col-span-5 space-y-4">
-          <div className="rounded-xl border border-etcs-border bg-etcs-panel p-3 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
+          <div className="rounded-xl border border-etcs-border bg-etcs-panel p-3 shadow-lg space-y-2.5">
+            <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
                 <Eye className="h-4 w-4 text-cyan-400" /> In-Cab Biometric Sensor
               </span>
@@ -228,7 +343,10 @@ export default function App() {
                 {(["PRIVACY_WIREFRAME", "CLAHE_SPLIT", "AR_OVERLAY"] as const).map((m) => (
                   <button
                     key={m}
-                    onClick={() => cycleViewMode(m)}
+                    onClick={(e) => {
+                      cycleViewMode(m);
+                      e.currentTarget.blur();
+                    }}
                     className={`rounded px-2 py-0.5 text-[10px] font-mono border ${
                       viewMode === m
                         ? "border-cyan-400 bg-cyan-950 text-cyan-200"
@@ -246,51 +364,93 @@ export default function App() {
                 <img src={previewUrl} alt="Cab Feed" className="h-full w-full object-contain" />
               ) : (
                 <div className="text-center px-6 text-xs font-mono text-slate-500">
-                  No video stream yet — start Python Worker with <span className="text-cyan-400">--ws-url ws://localhost:8080/ws/perception</span>.
+                  No video stream yet — start Python Worker with{" "}
+                  <span className="text-cyan-400">--ws-url ws://127.0.0.1:8080/ws/perception</span>.
                   <br />
                   (Go Vital Engine operates autonomously in Fail-Safe mode!)
                 </div>
               )}
 
               {perc && (
-                <div className="absolute top-2 left-2 flex flex-wrap gap-1.5 text-[10px] font-mono">
-                  <span className="rounded bg-black/70 px-2 py-0.5 text-cyan-300 border border-slate-700">
-                    Gaze: {perc.gaze_zone}
-                  </span>
-                  <span className="rounded bg-black/70 px-2 py-0.5 text-slate-200 border border-slate-700">
-                    Eye: {perc.eye_state}
-                  </span>
-                  {perc.quality.clahe_active && (
-                    <span className="rounded bg-emerald-950/90 px-2 py-0.5 text-emerald-300 border border-emerald-600">
-                      NIGHT CLAHE
+                <div className="absolute top-2 left-2 right-2 flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono">
+                  <div className="flex flex-wrap gap-1.5">
+                    <span className="rounded bg-black/75 px-2 py-0.5 text-cyan-300 border border-slate-700">
+                      Eye: {perc.eye_state}
+                    </span>
+                    <span
+                      className={`rounded bg-black/75 px-2 py-0.5 border ${
+                        perc.quality.health === "OK"
+                          ? "text-emerald-300 border-emerald-700/60"
+                          : perc.quality.health === "LOW_LIGHT_CLAHE"
+                          ? "text-cyan-300 border-cyan-600/70"
+                          : "text-rose-300 border-rose-600/80"
+                      }`}
+                    >
+                      {perc.quality.health}
+                    </span>
+                    {perc.quality.clahe_active && (
+                      <span className="rounded bg-emerald-950/90 px-2 py-0.5 text-emerald-300 border border-emerald-600">
+                        NIGHT CLAHE
+                      </span>
+                    )}
+                  </div>
+                  {perc.calibrated && !calActive && (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-950/85 px-2 py-0.5 text-emerald-300 border border-emerald-600/60">
+                      <CheckCircle2 className="h-3 w-3" /> {perc.driver_id}
                     </span>
                   )}
+                </div>
+              )}
+
+              {/* Live 2-Stage Calibration Guided Overlay */}
+              {calActive && perc && (
+                <div className="absolute inset-x-3 bottom-3 rounded-xl border border-cyan-400/80 bg-slate-950/92 p-3 shadow-2xl backdrop-blur-sm">
+                  <div className="flex items-center justify-between text-xs font-mono mb-1">
+                    <span className="font-bold text-cyan-300">
+                      {calStage === "LOOK_STRAIGHT_OPEN"
+                        ? "STAGE 1 / 2 — LOOK STRAIGHT AHEAD"
+                        : "STAGE 2 / 2 — CLOSE EYES GENTLY"}
+                    </span>
+                    <span className="text-amber-300 font-bold">{calPct}%</span>
+                  </div>
+                  <p className="text-[11px] text-slate-200 mb-2">{perc.calibration_message}</p>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-all duration-100 ${
+                        calStage === "LOOK_STRAIGHT_OPEN" ? "bg-cyan-400" : "bg-amber-400"
+                      }`}
+                      style={{ width: `${calPct}%` }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
 
             {perc && (
-              <div className="mt-2 grid grid-cols-4 gap-2 text-center font-mono text-[11px]">
+              <div className="grid grid-cols-4 gap-2 text-center font-mono text-[11px]">
                 <div className="rounded bg-slate-900 p-1.5 border border-slate-800">
                   <div className="text-slate-500 text-[10px]">nEAR</div>
                   <div className="text-cyan-300 font-bold">{perc.aperture_fused.toFixed(2)}</div>
                 </div>
                 <div className="rounded bg-slate-900 p-1.5 border border-slate-800">
-                  <div className="text-slate-500 text-[10px]">Pitch</div>
-                  <div className="text-slate-200">{perc.head_pose.rel_pitch_deg.toFixed(1)}°</div>
+                  <div className="text-slate-500 text-[10px]">Lum Mean</div>
+                  <div className="text-slate-200">{perc.quality.luminance_mean.toFixed(0)}</div>
                 </div>
                 <div className="rounded bg-slate-900 p-1.5 border border-slate-800">
-                  <div className="text-slate-500 text-[10px]">Yaw</div>
-                  <div className="text-slate-200">{perc.head_pose.rel_yaw_deg.toFixed(1)}°</div>
+                  <div className="text-slate-500 text-[10px]">Blur Var</div>
+                  <div className="text-slate-200">{perc.quality.blur_laplacian_var.toFixed(0)}</div>
                 </div>
                 <div className="rounded bg-slate-900 p-1.5 border border-slate-800">
-                  <div className="text-slate-500 text-[10px]">Sensor</div>
-                  <div className={perc.quality.health === "OK" ? "text-emerald-400" : "text-amber-300"}>
-                    {perc.quality.health}
+                  <div className="text-slate-500 text-[10px]">MAR</div>
+                  <div className={perc.yawn_active ? "text-amber-300 font-bold" : "text-slate-200"}>
+                    {perc.raw_mar.toFixed(2)}
                   </div>
                 </div>
               </div>
             )}
+
+            <GazeZoneRadar perception={perc} />
+            <LatencyBreakdownBar latency={perc?.latency} engine={perc?.perception_engine} />
           </div>
 
           <SifaPedalConsole
@@ -317,7 +477,7 @@ export default function App() {
           />
         </section>
 
-        {/* Right: XAI Fatigue, Live Charts, Physics & Stress Lab */}
+        {/* Right: XAI Fatigue, Physics + Auto Journey, Live Charts & Stress Lab */}
         <section className="lg:col-span-7 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <FatigueXaiPanel perception={perc} />
@@ -325,6 +485,7 @@ export default function App() {
               physics={cab.physics}
               onSetSpeed={(speed_kmh) => sendCmd("SET_SPEED", { speed_kmh })}
               onSetProfile={(profile) => sendCmd("SET_TRAIN_PROFILE", { profile })}
+              onToggleAutoJourney={(enabled) => sendCmd("SET_AUTO_JOURNEY", { enabled })}
             />
           </div>
 

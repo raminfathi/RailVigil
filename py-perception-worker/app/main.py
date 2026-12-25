@@ -4,14 +4,19 @@ import json
 import math
 from pathlib import Path
 import time
-from typing import Optional
+from typing import Optional, Tuple
 import cv2
 import numpy as np
 
+from app.adapters.yolo_onnx import YoloOnnxPerceptionEngine
 from app.core.biometrics import ClinicalBiometricsAnalyzer
 from app.core.calibration import CalibrationManager, CalibrationStage
 from app.core.geometry import compensate_ear_for_pose, normalize_ear
-from app.core.landmarker import MediaPipePerceptionEngine, RawPerceptionOutput
+from app.core.landmarker import (
+    BasePerceptionEngine,
+    MediaPipePerceptionEngine,
+    RawPerceptionOutput,
+)
 from app.core.quality_gate import SensorQualityGate
 from app.core.stress_lab import CabStressLab
 from app.core.xai_engine import ExplainableFatigueEngine
@@ -30,37 +35,90 @@ from app.video_source import VideoSource
 
 WORKER_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = WORKER_ROOT / "models" / "face_landmarker.task"
+DEFAULT_ONNX = WORKER_ROOT / "models" / "yolov8_drowsiness.onnx"
 DEFAULT_PROFILES = WORKER_ROOT / "profiles"
 
 
-def synthetic_replay_raw(t: float, width: int = 480, height: int = 360) -> RawPerceptionOutput:
+def create_perception_engine(
+    engine_name: str,
+    mediapipe_model: Path,
+    onnx_weights: Optional[Path] = None,
+    onnx_imgsz: int = 320,
+    onnx_conf: float = 0.35,
+) -> Tuple[BasePerceptionEngine, str]:
+    """Factory wiring pluggable CPU perception backends (MediaPipe or YOLOv8-ONNX)."""
+    if engine_name == "yolo-onnx":
+        weights = onnx_weights if onnx_weights is not None else DEFAULT_ONNX
+        if not weights.exists():
+            raise FileNotFoundError(
+                f"YOLOv8 ONNX weights not found at '{weights}'. "
+                "Export via Ultralytics (e.g. `yolo export model=best.pt format=onnx imgsz=320`) "
+                "and pass `--onnx-weights path/to/model.onnx`."
+            )
+        return (
+            YoloOnnxPerceptionEngine(
+                onnx_path=weights,
+                input_size=onnx_imgsz,
+                conf_thresh=onnx_conf,
+            ),
+            "yolo-onnx",
+        )
+    if engine_name == "mediapipe":
+        return MediaPipePerceptionEngine(mediapipe_model), "mediapipe-cpu"
+    raise ValueError(f"Unsupported perception engine: {engine_name}")
+
+
+def synthetic_replay_raw(
+    t: float,
+    width: int = 480,
+    height: int = 360,
+    cal_stage: CalibrationStage = CalibrationStage.IDLE,
+) -> RawPerceptionOutput:
     """Deterministic camera-free test scenario with animated synthetic wireframe landmarks."""
-    phase = t % 22.0
+    phase = t % 24.0
     ear = 0.30 + 0.01 * math.sin(t * 2.0)
     blink_bs = 0.04
     mar = 0.14
     jaw_bs = 0.05
     pitch = 0.0
-    yaw = 3.0 * math.sin(t * 0.7)
+    yaw = 5.0 * math.sin(t * 0.65)
+    roll = 1.5 * math.sin(t * 0.4)
 
-    if 0.0 <= (t % 3.5) <= 0.16:
-        ear, blink_bs = 0.15, 0.85
+    if cal_stage == CalibrationStage.LOOK_STRAIGHT_OPEN:
+        ear, blink_bs, mar, jaw_bs, pitch, yaw, roll = 0.31, 0.04, 0.13, 0.04, 0.0, 0.0, 0.0
+    elif cal_stage == CalibrationStage.CLOSE_EYES_BASELINE:
+        ear, blink_bs, mar, jaw_bs, pitch, yaw, roll = 0.13, 0.92, 0.13, 0.04, 0.0, 0.0, 0.0
+    else:
+        # Periodic normal blink
+        if 0.0 <= (t % 3.5) <= 0.16:
+            ear, blink_bs = 0.15, 0.85
 
-    if 6.0 <= phase < 10.0:
-        if (phase % 1.4) < 0.60:
-            ear, blink_bs = 0.15, 0.88
-    elif 10.0 <= phase < 12.2:
-        ear, blink_bs = 0.12, 0.96
-    elif 13.0 <= phase < 15.8:
-        mar, jaw_bs = 0.62, 0.76
-    elif 17.0 <= phase < 18.5:
-        pitch = -18.0
-    elif 18.5 <= phase < 20.0:
-        pitch = -15.0
+        if 5.5 <= phase < 9.5:
+            # Heavy slow blinks
+            if (phase % 1.4) < 0.60:
+                ear, blink_bs = 0.15, 0.88
+        elif 9.5 <= phase < 11.7:
+            # Acute microsleep episode (~2.2s)
+            ear, blink_bs = 0.12, 0.96
+            pitch = -6.0
+        elif 12.5 <= phase < 15.2:
+            # Yawn episode
+            mar, jaw_bs = 0.62, 0.76
+        elif 16.0 <= phase < 18.0:
+            # Brief intentional glance toward ETCS DMI console
+            pitch = -16.5
+            yaw = 2.0
+        elif 19.0 <= phase < 20.6:
+            # Side mirror observation
+            yaw = 25.0
+            pitch = -2.0
+        elif 21.0 <= phase < 22.0:
+            # Rapid head-nod pitch drop
+            pitch = -19.0
 
     # Generate animated wireframe landmarks so React Cab DMI shows live eye/mouth/head motion
-    cx = width * 0.5 + yaw * 1.4
-    cy = height * 0.5 - pitch * 1.8
+    cx = width * 0.5 + yaw * 1.35
+    cy = height * 0.5 - pitch * 1.75
     oval = [
         [cx + 68.0 * math.cos(2 * math.pi * i / 24), cy + 88.0 * math.sin(2 * math.pi * i / 24)]
         for i in range(24)
@@ -103,12 +161,62 @@ def synthetic_replay_raw(t: float, width: int = 480, height: int = 360) -> RawPe
         raw_mar=mar,
         pitch_deg=pitch,
         yaw_deg=yaw,
-        roll_deg=0.0,
+        roll_deg=roll,
         eye_blink_bs=blink_bs,
         jaw_open_bs=jaw_bs,
         mouth_smile_bs=0.05,
         overlay=overlay,
     )
+
+
+def render_synthetic_cab_frame(
+    raw_out: RawPerceptionOutput, width: int, height: int
+) -> np.ndarray:
+    """
+    Renders a shaded synthetic cab interior frame with crisp edges so CabStressLab
+    (Tunnel Blackout, Bridge Strobe, Sun Glare, Vibration Blur, Camera Drop) and
+    SensorQualityGate (Adaptive Night CLAHE & Blur Gate) behave authentically in replay mode.
+    """
+    # Daylight cab gradient (~105-130 luminance) with crisp structural cab lines
+    y_grad = np.linspace(92, 132, height, dtype=np.uint8)[:, None]
+    frame = np.zeros((height, width, 3), dtype=np.uint8)
+    frame[:, :, 0] = np.clip(y_grad * 1.02, 0, 255).astype(np.uint8)
+    frame[:, :, 1] = np.clip(y_grad * 0.98, 0, 255).astype(np.uint8)
+    frame[:, :, 2] = np.clip(y_grad * 0.94, 0, 255).astype(np.uint8)
+
+    # Cab interior reference grid & windshield frame (provides sharp Laplacian texture)
+    for gx in range(32, width, 48):
+        cv2.line(frame, (gx, 0), (gx, height), (86, 94, 108), 1)
+    for gy in range(32, height, 48):
+        cv2.line(frame, (0, gy), (width, gy), (86, 94, 108), 1)
+    cv2.rectangle(frame, (12, 12), (width - 12, height - 12), (145, 160, 178), 1)
+
+    if raw_out.overlay is not None and raw_out.overlay.face_oval_pts:
+        oval = np.array(raw_out.overlay.face_oval_pts, dtype=np.int32)
+        cx = int(np.mean(oval[:, 0]))
+        cy = int(np.mean(oval[:, 1]))
+        # Shaded shoulders + head silhouette so CLAHE split visibly reveals illumination recovery
+        cv2.ellipse(frame, (cx, min(height - 1, cy + 132)), (118, 56), 0, 180, 360, (62, 74, 90), -1)
+        cv2.fillPoly(frame, [oval], (148, 162, 182))
+        cv2.polylines(frame, [oval], True, (205, 220, 235), 2, cv2.LINE_AA)
+        # Synthetic nose bridge & brow features for natural edge texture
+        cv2.line(frame, (cx, cy - 22), (cx, cy + 14), (112, 124, 140), 2, cv2.LINE_AA)
+        cv2.line(frame, (cx - 42, cy - 34), (cx - 12, cy - 36), (72, 82, 95), 2, cv2.LINE_AA)
+        cv2.line(frame, (cx + 12, cy - 36), (cx + 42, cy - 34), (72, 82, 95), 2, cv2.LINE_AA)
+
+    cv2.putText(
+        frame,
+        "SYNTHETIC CAB SIMULATOR",
+        (18, 28),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.42,
+        (210, 224, 240),
+        1,
+        cv2.LINE_AA,
+    )
+    return frame
+
+
 def compose_preview_frame(
     raw_bgr: np.ndarray,
     enhanced_bgr: np.ndarray,
@@ -118,8 +226,36 @@ def compose_preview_frame(
     """Builds clean video/wireframe preview frame (zero raw face pixels in PRIVACY_WIREFRAME)."""
     h, w = enhanced_bgr.shape[:2]
 
+    if tel.quality.health == SensorHealth.CAMERA_OFFLINE:
+        canvas = np.full((h, w, 3), (18, 14, 24), dtype=np.uint8)
+        cv2.rectangle(canvas, (18, 18), (w - 18, h - 18), (45, 55, 195), 2)
+        cv2.putText(
+            canvas,
+            "CAMERA SIGNAL LOST (WATCHDOG TEST)",
+            (max(24, w // 2 - 165), h // 2 - 10),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.52,
+            (95, 115, 255),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            canvas,
+            "GO VITAL KERNEL: FAIL-SAFE CLASSIC 30s SIFA",
+            (max(24, w // 2 - 170), h // 2 + 18),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            (110, 210, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        return canvas
+
     if view_mode == "PRIVACY_WIREFRAME":
         canvas = np.full((h, w, 3), (27, 16, 11), dtype=np.uint8)
+        # Subtle grid + illumination bar so stress lab lighting effects remain observable in privacy mode
+        if tel.quality.clahe_active:
+            cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (45, 160, 120), 2)
     elif view_mode == "CLAHE_SPLIT":
         canvas = enhanced_bgr.copy()
         mid = w // 2
@@ -138,7 +274,7 @@ def compose_preview_frame(
         eye_color = (0, 60, 255) if tel.microsleep_active else (0, 230, 130)
         for pts in (tel.overlay.left_eye_pts, tel.overlay.right_eye_pts):
             if pts:
-                cv2.polylines(canvas, [np.array(pts, dtype=np.int32)], True, eye_color, 1, cv2.LINE_AA)
+                cv2.polylines(canvas, [np.array(pts, dtype=np.int32)], True, eye_color, 2, cv2.LINE_AA)
 
         if tel.overlay.mouth_pts:
             m_color = (0, 180, 255) if tel.yawn_active else (170, 170, 170)
@@ -172,10 +308,10 @@ def draw_standalone_hud(
 
     cv2.putText(
         canvas,
-        f"RailVigil | {tel.fatigue_level.value} ({tel.fatigue_index:.0f}/100) | {tel.latency.fps:.1f} FPS",
+        f"RailVigil ({tel.perception_engine}) | {tel.fatigue_level.value} ({tel.fatigue_index:.0f}/100) | {tel.latency.fps:.1f} FPS",
         (14, 18),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.48,
+        0.44,
         (240, 245, 255),
         1,
         cv2.LINE_AA,
@@ -185,7 +321,7 @@ def draw_standalone_hud(
         f"PERCLOS:{tel.perclos_p80:.1f}%  nEAR:{tel.aperture_fused:.2f}  Gaze:{tel.gaze_zone.value}  Sensor:{tel.quality.health.value}",
         (14, 37),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.38,
+        0.37,
         (180, 200, 220),
         1,
         cv2.LINE_AA,
@@ -194,10 +330,10 @@ def draw_standalone_hud(
     cv2.rectangle(canvas, (0, h - 38), (w, h), (18, 22, 32), -1)
     cv2.putText(
         canvas,
-        f"XAI Top: {tel.xai.dominant_factor} | {cal_msg[:48]}",
+        f"Driver:{tel.driver_id} | XAI:{tel.xai.dominant_factor} | {cal_msg[:42]}",
         (8, h - 22),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.36,
+        0.35,
         (140, 220, 255),
         1,
         cv2.LINE_AA,
@@ -233,9 +369,16 @@ def run(args: argparse.Namespace) -> None:
         target_height=args.height,
         loop=args.loop,
     )
-    engine: Optional[MediaPipePerceptionEngine] = None
+    engine: Optional[BasePerceptionEngine] = None
+    engine_label = "synthetic-replay"
     if args.source != "replay":
-        engine = MediaPipePerceptionEngine(Path(args.model))
+        engine, engine_label = create_perception_engine(
+            engine_name=args.engine,
+            mediapipe_model=Path(args.model),
+            onnx_weights=Path(args.onnx_weights) if args.onnx_weights else None,
+            onnx_imgsz=args.onnx_imgsz,
+            onnx_conf=args.onnx_conf,
+        )
 
     ipc: Optional[PerceptionIPCClient] = None
     if args.ws_url:
@@ -258,6 +401,7 @@ def run(args: argparse.Namespace) -> None:
     last_print_t = time.monotonic()
     last_jpeg_t = 0.0
     last_reconnect_t = 0.0
+    no_face_since: Optional[float] = None
     prev_cal_stage = cal_mgr.stage
 
     try:
@@ -268,8 +412,19 @@ def run(args: argparse.Namespace) -> None:
                     cmd = ipc.cmd_queue.get_nowait()
                     ctype = cmd.get("type")
                     payload = cmd.get("payload") or {}
-                    if ctype == "START_CALIBRATION":
+                    if ctype == "SET_DRIVER_ID":
+                        new_id = str(payload.get("driver_id", "")).strip()
+                        if new_id:
+                            remote_prof = ipc.fetch_driver_profile(new_id)
+                            cal_mgr.switch_driver(new_id, remote_profile=remote_prof)
+                            prev_cal_stage = cal_mgr.stage
+                    elif ctype == "START_CALIBRATION":
+                        req_driver = str(payload.get("driver_id", "")).strip()
+                        if req_driver and req_driver != cal_mgr.driver_id:
+                            remote_prof = ipc.fetch_driver_profile(req_driver)
+                            cal_mgr.switch_driver(req_driver, remote_profile=remote_prof)
                         cal_mgr.start()
+                        prev_cal_stage = cal_mgr.stage
                     elif ctype == "SET_VIEW_MODE":
                         m = payload.get("mode")
                         if m in view_modes:
@@ -296,11 +451,24 @@ def run(args: argparse.Namespace) -> None:
             t_cap = time.perf_counter()
 
             if args.source == "replay":
-                raw_out = synthetic_replay_raw(now_s, args.width, args.height)
-                q_metrics = QualityMetrics(luminance_mean=120.0, health=SensorHealth.OK, confidence=1.0)
-                enhanced = np.full((args.height, args.width, 3), (27, 16, 11), dtype=np.uint8)
-                raw_stressed = enhanced
-                t_prep = t_inf = time.perf_counter()
+                synth_raw = synthetic_replay_raw(
+                    now_s, args.width, args.height, cal_stage=cal_mgr.stage
+                )
+                synth_frame = render_synthetic_cab_frame(synth_raw, args.width, args.height)
+                raw_stressed, dropped = stress_lab.apply(synth_frame, stress_cfg)
+                if dropped:
+                    enhanced = raw_stressed
+                    q_metrics = QualityMetrics(health=SensorHealth.CAMERA_OFFLINE, confidence=0.0)
+                    t_prep = time.perf_counter()
+                    raw_out = RawPerceptionOutput(face_detected=False)
+                    t_inf = time.perf_counter()
+                else:
+                    enhanced, q_metrics = quality_gate.process_frame(
+                        raw_stressed, force_clahe=stress_cfg.force_clahe
+                    )
+                    t_prep = time.perf_counter()
+                    raw_out = synth_raw
+                    t_inf = time.perf_counter()
             elif frame is None:
                 enhanced = np.full((args.height, args.width, 3), (20, 20, 26), dtype=np.uint8)
                 raw_stressed = enhanced
@@ -325,7 +493,17 @@ def run(args: argparse.Namespace) -> None:
                     raw_out = engine.process(enhanced)
                     t_inf = time.perf_counter()
 
-            cal_stage, _ = cal_mgr.update(
+            # Debounced NO_FACE health update so occluded/absent driver engages Go Fail-Safe Watchdog
+            if not raw_out.face_detected and q_metrics.health != SensorHealth.CAMERA_OFFLINE:
+                if no_face_since is None:
+                    no_face_since = now_s
+                elif (now_s - no_face_since) >= 0.75:
+                    q_metrics.health = SensorHealth.NO_FACE
+                    q_metrics.confidence = 0.0
+            else:
+                no_face_since = None
+
+            cal_stage, cal_prog = cal_mgr.update(
                 raw_ear=raw_out.raw_ear,
                 pitch_deg=raw_out.pitch_deg,
                 yaw_deg=raw_out.yaw_deg,
@@ -389,8 +567,13 @@ def run(args: argparse.Namespace) -> None:
             tel = BiometricFrame(
                 timestamp_ms=int(time.time() * 1000),
                 seq=seq,
+                driver_id=cal_mgr.driver_id,
+                perception_engine=engine_label,
                 face_detected=raw_out.face_detected,
                 calibrated=prof.calibrated,
+                calibration_stage=cal_stage.value,
+                calibration_progress=round(cal_prog, 3),
+                calibration_message=cal_mgr.status_message,
                 raw_ear=round(raw_out.raw_ear, 4),
                 pose_compensated_ear=round(comp_ear, 4),
                 near_normalized=round(n_ear, 3),
@@ -432,10 +615,12 @@ def run(args: argparse.Namespace) -> None:
 
             if ipc is not None:
                 payload_dict = tel.model_dump(exclude={"overlay"})
+                has_jpeg = False
                 if (now_s - last_jpeg_t) >= 0.066:  # ~15 FPS JPEG stream
                     last_jpeg_t = now_s
                     payload_dict["frame_jpeg_b64"] = encode_jpeg_b64(preview, quality=65)
-                ipc.publish_json(json.dumps(payload_dict))
+                    has_jpeg = True
+                ipc.publish_json(json.dumps(payload_dict), priority=has_jpeg)
 
             seq += 1
 
@@ -443,17 +628,17 @@ def run(args: argparse.Namespace) -> None:
                 last_print_t = now_s
                 ipc_tag = f" | IPC={'ON' if (ipc and ipc.connected) else 'OFF'}" if ipc else ""
                 print(
-                    f"[seq={seq:05d}] FPS={tel.latency.fps:5.1f} | inf={tel.latency.inference_ms:5.1f}ms | "
+                    f"[seq={seq:05d}] [{engine_label}] FPS={tel.latency.fps:5.1f} | inf={tel.latency.inference_ms:5.1f}ms | "
                     f"nEAR={tel.aperture_fused:.2f} | PERCLOS={tel.perclos_p80:5.1f}% | "
                     f"Fatigue={tel.fatigue_index:5.1f} ({tel.fatigue_level.value}) | "
-                    f"Top={tel.xai.dominant_factor}{ipc_tag}"
+                    f"Sensor={tel.quality.health.value} | Top={tel.xai.dominant_factor}{ipc_tag}"
                 )
 
             if not args.headless:
                 hud = draw_standalone_hud(
                     preview, tel, cal_mgr.status_message, view_modes[view_idx], stress_cfg
                 )
-                cv2.imshow("RailVigil Phase 1/3 - CPU Biometric Engine", hud)
+                cv2.imshow("RailVigil - CPU Biometric Engine", hud)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
@@ -488,6 +673,7 @@ def run(args: argparse.Namespace) -> None:
     if fps_samples:
         print(
             f"\n--- Benchmark Summary ({len(fps_samples)} frames) ---\n"
+            f"Engine          : {engine_label}\n"
             f"Mean Throughput : {sum(fps_samples) / len(fps_samples):.1f} FPS\n"
             f"Mean Inference  : {sum(inf_samples) / len(inf_samples):.2f} ms/frame\n"
         )
@@ -496,6 +682,7 @@ def run(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="RailVigil CPU Biometric Perception Worker")
     p.add_argument("--source", choices=("webcam", "video", "replay"), default="webcam")
+    p.add_argument("--engine", choices=("mediapipe", "yolo-onnx"), default="mediapipe")
     p.add_argument("--path", type=str, default=None)
     p.add_argument("--cam-index", type=int, default=0)
     p.add_argument("--width", type=int, default=480)
@@ -503,6 +690,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--loop", action="store_true")
     p.add_argument("--driver-id", type=str, default="default_driver")
     p.add_argument("--model", type=str, default=str(DEFAULT_MODEL))
+    p.add_argument("--onnx-weights", type=str, default=None, help="Path to exported YOLOv8 .onnx weights")
+    p.add_argument("--onnx-imgsz", type=int, default=320)
+    p.add_argument("--onnx-conf", type=float, default=0.35)
     p.add_argument("--privacy", action="store_true")
     p.add_argument("--headless", action="store_true")
     p.add_argument("--max-frames", type=int, default=0)

@@ -1,11 +1,71 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Download, FileJson, ShieldAlert, X } from "lucide-react";
+import { CheckCircle2, Download, FileJson, FileText, ShieldAlert, X } from "lucide-react";
 import { ChainVerifyResult, JruEventRecord } from "../types/cab";
 
 interface Props {
   apiBase: string;
   open: boolean;
   onClose: () => void;
+}
+
+function buildIncidentReportMarkdown(ev: JruEventRecord, verify: ChainVerifyResult | null): string {
+  const trace = ev.pre_event_trace ?? [];
+  const isoTime = new Date(ev.timestamp_ms).toISOString();
+  const minNear = trace.length ? Math.min(...trace.map((s) => s.near)) : 0;
+  const maxFatigue = trace.length ? Math.max(...trace.map((s) => s.fatigue_index)) : ev.fatigue_index;
+  const maxPerclos = trace.length ? Math.max(...trace.map((s) => s.perclos_p80)) : ev.perclos_p80;
+
+  // Compress consecutive Sifa state transitions from pre-event ring buffer
+  const transitions: string[] = [];
+  let prevSifa = "";
+  for (const s of trace) {
+    if (s.sifa_state !== prevSifa) {
+      transitions.push(`- \`${new Date(s.timestamp_ms).toISOString()}\` -> **${s.sifa_state}** (${s.speed_kmh.toFixed(1)} km/h, nEAR=${s.near.toFixed(2)}, Fatigue=${s.fatigue_index.toFixed(1)})`);
+      prevSifa = s.sifa_state;
+    }
+  }
+
+  const verifyStr = verify
+    ? verify.valid
+      ? `VERIFIED (${verify.total_records} tamper-evident records)`
+      : `TAMPER DETECTED at Record #${verify.first_broken_id}`
+    : "NOT VERIFIED";
+
+  return [
+    `# RailVigil Official JRU Forensic Incident Report`,
+    ``,
+    `- **Incident ID:** \`#${ev.id}\``,
+    `- **UTC Timestamp:** \`${isoTime}\``,
+    `- **Event Type:** \`${ev.event_type}\``,
+    `- **Vital Sifa State:** \`${ev.sifa_state}\``,
+    `- **Rolling Stock Profile:** \`${ev.train_profile}\``,
+    ``,
+    `## 1. Railway Kinematics & Operational Risk`,
+    `| Parameter | Recorded Value |`,
+    `| :--- | :--- |`,
+    `| Train Speed at Trigger | **${ev.speed_kmh.toFixed(1)} km/h** |`,
+    `| Blind Travel Distance (Microsleep) | **${ev.blind_travel_m.toFixed(1)} m** |`,
+    `| Computed Emergency Stopping Distance | **${ev.stopping_dist_m.toFixed(1)} m** |`,
+    ``,
+    `## 2. Biometric & Explainable Fatigue (XAI) Summary`,
+    `| Metric | Value |`,
+    `| :--- | :--- |`,
+    `| Fatigue Index (0-100) | **${ev.fatigue_index.toFixed(1)}** (10s Peak: ${maxFatigue.toFixed(1)}) |`,
+    `| Rolling PERCLOS P80 | **${ev.perclos_p80.toFixed(1)}%** (10s Peak: ${maxPerclos.toFixed(1)}%) |`,
+    `| Minimum Fused Eye Aperture (nEAR) | **${minNear.toFixed(3)}** |`,
+    `| Dominant XAI Contributing Factor | **${ev.dominant_factor}** |`,
+    ``,
+    `## 3. Pre-Event Sifa State Sequence (${trace.length} samples @ 20 Hz)`,
+    ...(transitions.length > 0 ? transitions : [`- No pre-event transitions recorded.`]),
+    ``,
+    `## 4. Cryptographic JRU Integrity Proof (SHA-256 Chain)`,
+    `- **Chain Verification Status:** ${verifyStr}`,
+    `- **Previous Record Hash:** \`${ev.prev_hash}\``,
+    `- **Current Record Hash:** \`${ev.record_hash}\``,
+    ``,
+    `---`,
+    `*Generated automatically by RailVigil Go Vital Safety Engine & Juridical Recording Unit (JRU).*`,
+  ].join("\n");
 }
 
 export const JruBlackBoxModal: React.FC<Props> = ({ apiBase, open, onClose }) => {
@@ -17,9 +77,12 @@ export const JruBlackBoxModal: React.FC<Props> = ({ apiBase, open, onClose }) =>
     try {
       const res = await fetch(`${apiBase}/api/jru/events?limit=50`);
       const data = (await res.json()) as JruEventRecord[];
-      setEvents(data || []);
-      if (data && data.length > 0 && !selected) {
-        setSelected(data[0]);
+      const list = Array.isArray(data) ? data : [];
+      setEvents(list);
+      if (list.length > 0) {
+        setSelected((prev) => (prev && list.some((e) => e.id === prev.id) ? prev : list[0]));
+      } else {
+        setSelected(null);
       }
     } catch {
       // ignore offline fetch
@@ -45,6 +108,20 @@ export const JruBlackBoxModal: React.FC<Props> = ({ apiBase, open, onClose }) =>
 
   if (!open) return null;
 
+  const downloadIncidentReport = () => {
+    if (!selected) return;
+    const md = buildIncidentReportMarkdown(selected, verify);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `railvigil_jru_incident_${selected.id}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const trace = selected?.pre_event_trace ?? [];
   const w = 440;
   const h = 110;
@@ -62,7 +139,7 @@ export const JruBlackBoxModal: React.FC<Props> = ({ apiBase, open, onClose }) =>
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
       <div className="max-h-[90vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-700 bg-etcs-panel shadow-2xl flex flex-col">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-3">
             <h2 className="text-base font-bold text-white">JRU Forensic Black Box & Incident Replay</h2>
             {verify && (
@@ -80,13 +157,21 @@ export const JruBlackBoxModal: React.FC<Props> = ({ apiBase, open, onClose }) =>
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={runVerify}
               className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-cyan-300 hover:border-cyan-500"
             >
               Re-Verify Hash Chain
             </button>
+            {selected && (
+              <button
+                onClick={downloadIncidentReport}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/60 bg-amber-950/40 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/50"
+              >
+                <FileText className="h-3.5 w-3.5" /> Incident Report (.md)
+              </button>
+            )}
             <a
               href={`${apiBase}/api/jru/export?format=csv`}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-cyan-500"

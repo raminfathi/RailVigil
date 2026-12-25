@@ -22,3 +22,41 @@ func TestEmergencyBrakeDeceleratesFreightTrainToZero(t *testing.T) {
 		t.Fatalf("expected freight train to stop within 45s emergency brake, got %.2f km/h", sim.SpeedKmh())
 	}
 }
+
+func TestAutoStationToStationJourneyLifecycle(t *testing.T) {
+	sim := NewSimulator("REGIONAL_EMU", 0.0)
+	sim.SetAutoJourney(true)
+
+	// Starts in station dwell at 0 km/h (Standstill Suppression friendly)
+	st := sim.Step(0.05, false, 0)
+	if !st.AutoJourneyActive || st.JourneyPhase != "STATION_DWELL" || st.SpeedKmh != 0 {
+		t.Fatalf("expected initial STATION_DWELL at 0 km/h, got %+v", st)
+	}
+
+	seenCruise := false
+	seenRestrict := false
+	arrivedNext := false
+	for i := 0; i < 2400; i++ { // up to 120 seconds simulated
+		st = sim.Step(0.05, false, 0)
+		if st.JourneyPhase == "MAINLINE_CRUISE" && st.SpeedKmh >= 135.0 {
+			seenCruise = true
+		}
+		if st.JourneyPhase == "SPEED_RESTRICTION" {
+			seenRestrict = true
+		}
+		if st.CurrentStation == "River Bridge" && st.JourneyPhase == "STATION_DWELL" && st.SpeedKmh == 0 {
+			arrivedNext = true
+			break
+		}
+	}
+	if !seenCruise || !seenRestrict || !arrivedNext {
+		t.Fatalf("expected full journey phases (cruise=%v, restrict=%v, arrived=%v), last=%+v", seenCruise, seenRestrict, arrivedNext, st)
+	}
+
+	// Manual speed slider override must disengage Auto Journey
+	sim.SetTargetSpeed(60.0)
+	stManual := sim.Step(0.05, false, 0)
+	if stManual.AutoJourneyActive || stManual.JourneyPhase != "MANUAL_CONTROL" {
+		t.Fatalf("expected manual speed override to disable auto journey, got %+v", stManual)
+	}
+}

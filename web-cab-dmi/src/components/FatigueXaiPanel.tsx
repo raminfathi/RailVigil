@@ -78,9 +78,13 @@ export const FatigueXaiPanel: React.FC<Props> = ({ perception }) => {
               {perception?.heavy_blink_count_60s ?? 0} / 60s
             </div>
           </div>
-          <div className="rounded-lg bg-slate-900/90 border border-slate-800 p-2">
+          <div className="rounded-lg bg-slate-900/90 border border-slate-800 p-2 min-w-0">
             <div className="text-slate-400">Status</div>
-            <div className="font-mono text-[11px] font-bold" style={{ color: strokeColor }}>
+            <div
+              className="font-mono text-[10px] font-bold truncate"
+              style={{ color: strokeColor }}
+              title={level}
+            >
               {level}
             </div>
           </div>

@@ -32,6 +32,8 @@ py-perception-worker/models/*.task
 py-perception-worker/models/*.onnx
 py-perception-worker/profiles/*.json
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 *.jsonl

@@ -57,6 +57,34 @@ class CalibrationManager:
         path = self._profile_path(profile.driver_id)
         path.write_text(profile.model_dump_json(indent=2), encoding="utf-8")
 
+    def switch_driver(
+        self,
+        driver_id: str,
+        remote_profile: Optional[CalibrationProfile] = None,
+    ) -> CalibrationProfile:
+        safe = "".join(c for c in driver_id.strip() if c.isalnum() or c in ("_", "-")) or "default_driver"
+        self.driver_id = safe
+        self.stage = CalibrationStage.IDLE
+        self._open_ears.clear()
+        self._closed_ears.clear()
+        self._pitches.clear()
+        self._yaws.clear()
+        self._rolls.clear()
+
+        if remote_profile is not None and remote_profile.driver_id == safe:
+            self.profile = remote_profile
+            self.save_profile(remote_profile)
+            self.status_message = (
+                f"Loaded profile '{remote_profile.driver_id}' "
+                f"(open={remote_profile.ear_open:.2f}, closed={remote_profile.ear_closed:.2f})"
+            )
+            return self.profile
+
+        self.profile = self.load_or_default(safe)
+        if not self.profile.calibrated:
+            self.status_message = f"Driver '{safe}': default baseline (click Calibrate)"
+        return self.profile
+
     def start(self, now_s: Optional[float] = None) -> None:
         t = now_s if now_s is not None else time.monotonic()
         self.stage = CalibrationStage.LOOK_STRAIGHT_OPEN

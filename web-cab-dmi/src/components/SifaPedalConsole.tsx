@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { AlertTriangle, BellRing, OctagonAlert, ShieldCheck, Volume2, VolumeX } from "lucide-react";
 import { SifaStatus } from "../types/cab";
 
@@ -25,6 +25,8 @@ export const SifaPedalConsole: React.FC<Props> = ({
   onResetBrake,
   onChangeMode,
 }) => {
+  const mouseHoldingRef = useRef(false);
+
   const badgeColor: Record<string, string> = {
     STANDSTILL_SUPPRESSED: "bg-slate-800 text-slate-300 border-slate-600",
     VIGILANT: "bg-emerald-950/70 text-emerald-300 border-emerald-600/60",
@@ -46,7 +48,10 @@ export const SifaPedalConsole: React.FC<Props> = ({
           </p>
         </div>
         <button
-          onClick={onToggleMute}
+          onClick={(e) => {
+            onToggleMute();
+            e.currentTarget.blur();
+          }}
           className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:border-cyan-500"
         >
           {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-400" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-400" />}
@@ -87,7 +92,10 @@ export const SifaPedalConsole: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <select
           value={sifa.mode}
-          onChange={(e) => onChangeMode(e.target.value)}
+          onChange={(e) => {
+            onChangeMode(e.target.value);
+            e.currentTarget.blur();
+          }}
           className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
         >
           <option value="HOLD_AND_RELEASE">UIC 641 Hold & Periodic Release</option>
@@ -104,8 +112,22 @@ export const SifaPedalConsole: React.FC<Props> = ({
       <div className="grid grid-cols-2 gap-2">
         {sifa.mode === "HOLD_AND_RELEASE" ? (
           <button
-            onMouseDown={onPedalDown}
-            onMouseUp={onPedalUp}
+            onMouseDown={(e) => {
+              mouseHoldingRef.current = true;
+              onPedalDown();
+              e.currentTarget.blur();
+            }}
+            onMouseUp={(e) => {
+              mouseHoldingRef.current = false;
+              onPedalUp();
+              e.currentTarget.blur();
+            }}
+            onMouseLeave={() => {
+              if (mouseHoldingRef.current) {
+                mouseHoldingRef.current = false;
+                onPedalUp();
+              }
+            }}
             onTouchStart={onPedalDown}
             onTouchEnd={onPedalUp}
             className={`col-span-2 rounded-lg border py-3 font-mono text-xs font-bold transition ${
@@ -120,7 +142,10 @@ export const SifaPedalConsole: React.FC<Props> = ({
           </button>
         ) : (
           <button
-            onClick={onAcknowledge}
+            onClick={(e) => {
+              onAcknowledge();
+              e.currentTarget.blur();
+            }}
             className="col-span-2 rounded-lg border border-cyan-500/70 bg-cyan-950/50 py-3 font-mono text-xs font-bold text-cyan-200 hover:bg-cyan-900/60"
           >
             ACKNOWLEDGE SIFA [SPACEBAR]
@@ -129,7 +154,10 @@ export const SifaPedalConsole: React.FC<Props> = ({
 
         {sifa.emergency_brake && (
           <button
-            onClick={onResetBrake}
+            onClick={(e) => {
+              onResetBrake();
+              e.currentTarget.blur();
+            }}
             disabled={speedKmh > 0.5}
             className={`col-span-2 rounded-lg border py-2.5 font-mono text-xs font-bold ${
               speedKmh <= 0.5

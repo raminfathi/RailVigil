@@ -33,13 +33,16 @@ export const StressLabPanel: React.FC<Props> = ({ stress, onToggle }) => {
           Cab Lighting & Sensor Stress Lab
         </h2>
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
         {LABELS.map((item) => {
           const active = stress[item.key];
           return (
             <button
               key={item.key}
-              onClick={() => onToggle(item.key)}
+              onClick={(e) => {
+                onToggle(item.key);
+                e.currentTarget.blur();
+              }}
               className={`rounded-lg border px-2.5 py-2 text-left transition ${
                 active
                   ? "border-amber-500 bg-amber-950/60 text-amber-200"

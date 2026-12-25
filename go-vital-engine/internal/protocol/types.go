@@ -4,8 +4,13 @@ package protocol
 type PerceptionInput struct {
 	TimestampMs          int64            `json:"timestamp_ms"`
 	Seq                  int64            `json:"seq"`
+	DriverID             string           `json:"driver_id"`
+	PerceptionEngine     string           `json:"perception_engine"`
 	FaceDetected         bool             `json:"face_detected"`
 	Calibrated           bool             `json:"calibrated"`
+	CalibrationStage     string           `json:"calibration_stage"`
+	CalibrationProgress  float64          `json:"calibration_progress"`
+	CalibrationMessage   string           `json:"calibration_message"`
 	RawEAR               float64          `json:"raw_ear"`
 	PoseCompensatedEAR   float64          `json:"pose_compensated_ear"`
 	NearNormalized       float64          `json:"near_normalized"`
@@ -108,6 +113,12 @@ type BrakingPhysicsState struct {
 	Projected15sBlindM   float64 `json:"projected_15s_blind_m"`
 	StoppingDistanceM    float64 `json:"stopping_distance_m"`
 	EstimatedStopTimeSec float64 `json:"estimated_stop_time_sec"`
+	AutoJourneyActive    bool    `json:"auto_journey_active"`
+	JourneyPhase         string  `json:"journey_phase"`
+	CurrentStation       string  `json:"current_station"`
+	NextStation          string  `json:"next_station"`
+	DistanceToNextKm     float64 `json:"distance_to_next_km"`
+	SpeedLimitKmh        float64 `json:"speed_limit_kmh"`
 }
 
 type CabStateBroadcast struct {
