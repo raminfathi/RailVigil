@@ -122,3 +122,14 @@ class VideoSource:
     def close(self) -> None:
         if self._cap is not None:
             self._cap.release()
+    def reconnect_webcam(self) -> bool:
+        if self.mode != "webcam":
+            return False
+        self.close()
+        try:
+            self._open_webcam(self.cam_index)
+            print("[INFO] Webcam reconnected successfully.")
+            return True
+        except RuntimeError:
+            self._cap = None
+            return False
