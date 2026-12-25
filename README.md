@@ -31,22 +31,25 @@
 
 ```mermaid
 flowchart LR
-    CAM[Webcam / Test Video / Replay] --> SL[Cab Stress Lab<br/>Blackout, Strobe, Glare, Blur, Drop]
-    SL --> QG[Quality Gate & Adaptive Night-Cab CLAHE]
-    QG --> MP[MediaPipe 478-pt CPU + Blendshapes<br/>or Pluggable YOLOv8-ONNX Adapter]
-    MP --> BIO[Pose-Compensated nEAR, PERCLOS P80,<br/>Head-Nod, Yawn & Cockpit Gaze Zones]
-    BIO --> XAI[Explainable Fatigue Engine 0-100 + Hysteresis]
-    XAI -->|WebSocket 30Hz Non-Vital Telemetry| HUB
-
-    subgraph Go Vital Safety Kernel [Go Fiber Deterministic Engine - Zero ML]
-        HUB[WebSocket Hub + 1.5s Watchdog] --> SIFA[UIC 641 Adaptive Sifa<br/>Hold & Release / Ack + Fail-Safe]
-        SIFA --> PHYS[Coupled Braking Physics &<br/>Auto Station-to-Station Journey]
-        SIFA --> JRU[Hash-Chained SQLite JRU<br/>10s Pre-Event Ring Buffer + Profiles]
-        JRU --> HOOK[Async OCC Webhook / Telegram]
-        HUB --> PROM[Prometheus /metrics Exposition]
+    subgraph NONVITAL["Non-Vital Perception Worker (Python CPU)"]
+        CAM["Webcam / Test Video / Replay"] --> SL["Cab Stress Lab<br/>Blackout, Strobe, Glare, Blur, Drop"]
+        SL --> QG["Quality Gate & Adaptive Night-Cab CLAHE"]
+        QG --> MP["MediaPipe 478-pt CPU + Blendshapes<br/>or Pluggable YOLOv8-ONNX Adapter"]
+        MP --> BIO["Pose-Compensated nEAR, PERCLOS P80,<br/>Head-Nod, Yawn & Cockpit Gaze Zones"]
+        BIO --> XAI["Explainable Fatigue Engine 0-100 + Hysteresis"]
     end
 
-    HUB -->|WebSocket 20Hz + Nginx/Vite Proxy| DMI[React + TS ETCS Cab DMI<br/>Gaze Radar + Latency HUD + Spacebar Pedal + Web Audio]
+    XAI -->|"WebSocket 30Hz Non-Vital Telemetry"| HUB
+
+    subgraph VITAL["Go Vital Safety Kernel (Go Fiber Deterministic Engine - Zero ML)"]
+        HUB["WebSocket Hub + 1.5s Watchdog"] --> SIFA["UIC 641 Adaptive Sifa<br/>Hold & Release / Ack + Fail-Safe"]
+        SIFA --> PHYS["Coupled Braking Physics &<br/>Auto Station-to-Station Journey"]
+        SIFA --> JRU["Hash-Chained SQLite JRU<br/>10s Pre-Event Ring Buffer + Profiles"]
+        JRU --> HOOK["Async OCC Webhook / Telegram"]
+        HUB --> PROM["Prometheus /metrics Exposition"]
+    end
+
+    HUB -->|"WebSocket 20Hz + Nginx/Vite Proxy"| DMI["React + TS ETCS Cab DMI<br/>Gaze Radar + Latency HUD + Spacebar Pedal + Web Audio"]
 ```
 
 ---
