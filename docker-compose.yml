@@ -1,0 +1,32 @@
+services:
+  go-vital-engine:
+    build:
+      context: ./go-vital-engine
+    ports:
+      - "8080:8080"
+    volumes:
+      - railvigil_jru_data:/data
+    environment:
+      - RAILVIGIL_DB_PATH=/data/railvigil_jru.db
+      - RAILVIGIL_PORT=8080
+    restart: unless-stopped
+
+  py-perception-worker:
+    build:
+      context: .
+      dockerfile: py-perception-worker/Dockerfile
+    depends_on:
+      - go-vital-engine
+    restart: unless-stopped
+
+  web-cab-dmi:
+    build:
+      context: ./web-cab-dmi
+    ports:
+      - "5173:80"
+    depends_on:
+      - go-vital-engine
+    restart: unless-stopped
+
+volumes:
+  railvigil_jru_data:

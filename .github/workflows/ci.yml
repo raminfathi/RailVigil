@@ -1,0 +1,48 @@
+name: RailVigil CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-perception-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: pip install -r py-perception-worker/requirements.txt
+      - name: Run unit tests
+        env:
+          PYTHONPATH: py-perception-worker
+        run: pytest py-perception-worker/tests -v
+
+  go-vital-engine-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Run Go unit tests & verify binary build
+        working-directory: go-vital-engine
+        run: |
+          go test -v ./...
+          go build -o /tmp/railvigil-server ./cmd/server
+
+  web-cab-dmi-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install and build React Cab DMI
+        working-directory: web-cab-dmi
+        run: |
+          npm install
+          npm run build
